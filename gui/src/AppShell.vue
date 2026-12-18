@@ -21,6 +21,7 @@ import {
   mdiBookOpenPageVariantOutline,
   mdiDotsVertical,
   mdiPower,
+  mdiScriptTextOutline,
 } from "@mdi/js";
 import {
   deleteV2ray,
@@ -78,6 +79,7 @@ import LogsView from "@/views/LogsView.vue";
 import ProxiesView from "@/views/ProxiesView.vue";
 import SettingsView from "@/views/SettingsView.vue";
 import SubscriptionsView from "@/views/SubscriptionsView.vue";
+import TrafficView from "@/views/TrafficView.vue";
 // the docs and their Markdown load only when the page is opened
 const DocsView = defineAsyncComponent(() => import("@/views/DocsView.vue"));
 
@@ -457,6 +459,16 @@ onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
           </template>
           <v-list density="compact" min-width="240" class="pa-2">
             <v-list-item
+              :prepend-icon="mdiScriptTextOutline"
+              :title="t('common.log')"
+              :active="store.view === 'logs'"
+              rounded="xl"
+              @click="
+                store.view = 'logs';
+                barMenu = false;
+              "
+            />
+            <v-list-item
               :prepend-icon="mdiBookOpenPageVariantOutline"
               :title="t('common.docs')"
               :active="store.view === 'docs'"
@@ -502,6 +514,7 @@ onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
               'dashboard',
               'proxies',
               'subscriptions',
+              'traffic',
             ].includes(store.view),
           }"
         >
@@ -517,6 +530,11 @@ onBeforeUnmount(() => window.removeEventListener("hashchange", openHash));
           />
           <SubscriptionsView
             v-else-if="store.view === 'subscriptions'"
+            ref="pageRef"
+            :key="sessionSerial"
+          />
+          <TrafficView
+            v-else-if="store.view === 'traffic'"
             ref="pageRef"
             :key="sessionSerial"
           />

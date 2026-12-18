@@ -28,6 +28,7 @@ export type View =
   | "dashboard"
   | "proxies"
   | "subscriptions"
+  | "traffic"
   | "settings"
   | "logs"
   | "docs"

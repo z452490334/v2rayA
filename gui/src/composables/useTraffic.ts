@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef, triggerRef } from "vue";
-import type { TrafficMessage } from "@/api/types";
+import type { TrafficMessage, TrafficOutbound } from "@/api/types";
 
 const capacity = 30;
 
@@ -9,6 +9,7 @@ export function createTraffic() {
   const down = ref(0);
   const upTotal = ref(0);
   const downTotal = ref(0);
+  const outbounds = shallowRef<TrafficOutbound[]>([]);
   const upSamples = shallowRef<number[]>([]);
   const downSamples = shallowRef<number[]>([]);
   let next = 0;
@@ -27,6 +28,7 @@ export function createTraffic() {
     down.value = body.down;
     upTotal.value = body.upTotal;
     downTotal.value = body.downTotal;
+    outbounds.value = body.outbounds ?? [];
     upSamples.value[next] = body.up;
     downSamples.value[next] = body.down;
     next = (next + 1) % capacity;
@@ -37,11 +39,22 @@ export function createTraffic() {
   function reset() {
     next = 0;
     up.value = down.value = upTotal.value = downTotal.value = 0;
+    outbounds.value = [];
     upSamples.value = [];
     downSamples.value = [];
   }
 
-  return { feed, reset, up, down, upTotal, downTotal, upSeries, downSeries };
+  return {
+    feed,
+    reset,
+    up,
+    down,
+    upTotal,
+    downTotal,
+    outbounds,
+    upSeries,
+    downSeries,
+  };
 }
 
 // One stream for the page: the shell feeds it from the message socket

@@ -64,6 +64,31 @@ CREATE TABLE IF NOT EXISTS outbound_names (
     name TEXT PRIMARY KEY,
     sort INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS traffic_daily (
+    day TEXT PRIMARY KEY,
+    up INTEGER NOT NULL DEFAULT 0,
+    down INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS traffic_minute (
+    minute TEXT PRIMARY KEY,
+    up INTEGER NOT NULL DEFAULT 0,
+    down INTEGER NOT NULL DEFAULT 0,
+    up_peak INTEGER NOT NULL DEFAULT 0,
+    down_peak INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS observatory_probe (
+    outbound TEXT NOT NULL,
+    tag TEXT NOT NULL,
+    tried_at INTEGER NOT NULL,
+    alive INTEGER NOT NULL,
+    delay INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (outbound, tag, tried_at)
+);
+CREATE INDEX IF NOT EXISTS idx_observatory_probe_tried_at ON observatory_probe(tried_at);
 `
 
 // InitSchema creates all tables if they don't exist

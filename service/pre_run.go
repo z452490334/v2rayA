@@ -56,13 +56,21 @@ func run() error {
 		log.Info("migrated the OpenWrt TPROXY exclusions to include LAN bridge traffic")
 	}
 	stopAutomation := func() {}
+	stopTraffic := func() {}
+	stopObservatory := func() {}
 	cleanup := func() {
 		stopAutomation()
 		fmt.Println("Quitting...")
 		v2ray.ProcessManager.CheckAndStopTransparentProxy(nil)
 		v2ray.ProcessManager.Stop(false)
+		stopTraffic()
+		stopObservatory()
 		_ = db.Close()
 	}
+
+	// Accounting must subscribe before the core can start publishing frames.
+	stopTraffic = service.StartTrafficAccounting()
+	stopObservatory = service.StartObservatoryAccounting()
 
 	// Check the last kernel exit status to decide startup behavior.
 	lastExit := configure.GetLastKernelExitStatus()

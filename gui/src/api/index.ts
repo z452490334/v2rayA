@@ -1,4 +1,4 @@
-// One function per backend operation (method + path), 40 in all, named
+// One function per backend operation (method + path), named
 // <method><Path>. Bodies and queries are what the old components sent, so
 // the recorded requests match byte for byte; types narrow them where the
 // backend's Go types are known (types.ts) and stay open elsewhere.
@@ -14,10 +14,13 @@ import type {
   Param,
   DnsRule,
   DnsRulesResponse,
+  ObservatoryStats,
   Ports,
   Setting,
   SettingResponse,
   TouchResponse,
+  TrafficSpeedStats,
+  TrafficStats,
   VersionResponse,
   Which,
 } from "./types";
@@ -79,6 +82,27 @@ export const getHttpLatency = (whiches: Which[]) =>
     method: "get",
     params: { whiches },
     timeout: timeouts.none,
+  });
+export const getTrafficStats = (days: number, signal?: AbortSignal) =>
+  call<TrafficStats>({
+    url: "traffic",
+    method: "get",
+    params: { days },
+    signal,
+  });
+export const getTrafficSpeed = (minutes: number, signal?: AbortSignal) =>
+  call<TrafficSpeedStats>({
+    url: "trafficSpeed",
+    method: "get",
+    params: { minutes },
+    signal,
+  });
+export const getObservatoryStats = (minutes: number, signal?: AbortSignal) =>
+  call<ObservatoryStats>({
+    url: "observatoryStats",
+    method: "get",
+    params: { minutes },
+    signal,
   });
 
 // ---- connections and the core ---------------------------------------------

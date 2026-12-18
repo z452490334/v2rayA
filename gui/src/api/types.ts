@@ -158,10 +158,19 @@ export interface OutboundStatus {
   which: Which;
   last_seen_time: number;
   last_try_time: number;
+  last_error_reason?: string;
 }
 export interface ObservatoryMessage {
   type: "observatory";
   body: { outboundName: string; outboundStatus: OutboundStatus[] };
+}
+export interface TrafficOutbound {
+  tag: string;
+  which?: Which;
+  up: number;
+  down: number;
+  upTotal: number;
+  downTotal: number;
 }
 export interface TrafficMessage {
   type: "traffic";
@@ -170,7 +179,60 @@ export interface TrafficMessage {
     down: number;
     upTotal: number;
     downTotal: number;
+    outbounds?: TrafficOutbound[];
   };
+}
+export interface TrafficTotals {
+  up: number;
+  down: number;
+}
+export interface TrafficDay {
+  day: string;
+  up: number;
+  down: number;
+}
+export interface TrafficStats {
+  today: TrafficTotals;
+  total: TrafficTotals;
+  days: TrafficDay[];
+}
+export interface TrafficSpeedMinute {
+  minute: string;
+  up: number;
+  down: number;
+  upPeak: number;
+  downPeak: number;
+}
+export interface TrafficSpeedSummary {
+  activeMinutes: number;
+  avgUp: number;
+  avgDown: number;
+  peakUp: number;
+  peakDown: number;
+  volatility: number;
+  lowSpeedMinutes: number;
+}
+export interface TrafficSpeedStats {
+  windowMinutes: number;
+  minutes: TrafficSpeedMinute[];
+  summary: TrafficSpeedSummary;
+}
+export interface ObservatoryNodeStat {
+  outbound: string;
+  tag: string;
+  probes: number;
+  failures: number;
+  successRate: number;
+  avgDelay: number;
+  jitter: number;
+  lastError: string;
+  lastErrorAt: number;
+  lastSeen: number;
+  lastTry: number;
+}
+export interface ObservatoryStats {
+  windowMinutes: number;
+  nodes: ObservatoryNodeStat[];
 }
 export type WsMessage = { type: string; body?: unknown };
 

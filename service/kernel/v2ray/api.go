@@ -3,12 +3,12 @@ package v2ray
 import (
 	"context"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/devfeel/mapper"
-	"github.com/gin-gonic/gin"
 	"github.com/v2fly/v2ray-core/v5/app/observatory"
 	pb "github.com/v2fly/v2ray-core/v5/app/observatory/command"
 	statscommand "github.com/v2fly/v2ray-core/v5/app/stats/command"
@@ -34,13 +34,18 @@ const (
 )
 
 type OutboundStatus struct {
-	Alive bool  `json:"alive"`
-	Delay int64 `json:"delay"`
-	//LastErrorReason string           `json:"last_error_reason"`
-	OutboundTag  string           `json:"outbound_tag"`
-	Which        *configure.Which `json:"which"`
-	LastSeenTime int64            `json:"last_seen_time"`
-	LastTryTime  int64            `json:"last_try_time"`
+	Alive           bool             `json:"alive"`
+	Delay           int64            `json:"delay"`
+	LastErrorReason string           `json:"last_error_reason,omitempty"`
+	OutboundTag     string           `json:"outbound_tag"`
+	Which           *configure.Which `json:"which"`
+	LastSeenTime    int64            `json:"last_seen_time"`
+	LastTryTime     int64            `json:"last_try_time"`
+}
+
+type ObservatoryMessage struct {
+	OutboundName   string           `json:"outboundName"`
+	OutboundStatus []OutboundStatus `json:"outboundStatus"`
 }
 
 func init() {
@@ -137,12 +142,13 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 						}
 						var s OutboundStatus
 						_ = mapper.AutoMapper(observed, &s)
+						s.LastErrorReason = observed.GetLastErrorReason()
 						s.Which = &configure.Which{NodeRef: *css.Get()[index]}
 						os = append(os, s)
 					}
-					msg := gin.H{
-						"outboundName":   r.OutboundName,
-						"outboundStatus": os,
+					msg := ObservatoryMessage{
+						OutboundName:   r.OutboundName,
+						OutboundStatus: os,
 					}
 					ApiFeed.ProductMessage(product, msg)
 				}
@@ -154,20 +160,39 @@ func ObservatoryProducer(apiPort int, observatoryTags []string) (closeFunc func(
 	}
 }
 
-type trafficSample struct {
-	Up        float64 `json:"up"`
-	Down      float64 `json:"down"`
-	UpTotal   int64   `json:"upTotal"`
-	DownTotal int64   `json:"downTotal"`
+type TrafficOutbound struct {
+	Tag       string           `json:"tag"`
+	Which     *configure.Which `json:"which,omitempty"`
+	Up        float64          `json:"up"`
+	Down      float64          `json:"down"`
+	UpTotal   int64            `json:"upTotal"`
+	DownTotal int64            `json:"downTotal"`
+}
+
+// TrafficSample is one traffic frame: bytes per second since the previous
+// frame, totals since the core started, and the latest per-outbound counts.
+// Session identifies the producer so a core restart can be told from a reset.
+type TrafficSample struct {
+	Up        float64           `json:"up"`
+	Down      float64           `json:"down"`
+	UpTotal   int64             `json:"upTotal"`
+	DownTotal int64             `json:"downTotal"`
+	Outbounds []TrafficOutbound `json:"outbounds,omitempty"`
+	Session   string            `json:"-"`
+}
+
+type trafficTagTotals struct {
+	up, down int64
 }
 
 type trafficCounter struct {
 	up, down int64
 	at       time.Time
+	tags     map[string]trafficTagTotals
 }
 
-func (c *trafficCounter) sample(stats []*statscommand.Stat, now time.Time) trafficSample {
-	var sample trafficSample
+func (c *trafficCounter) sample(stats []*statscommand.Stat, now time.Time) TrafficSample {
+	totals := make(map[string]trafficTagTotals)
 	for _, stat := range stats {
 		name := stat.GetName()
 		if !strings.HasPrefix(name, "outbound>>>") {
@@ -183,12 +208,40 @@ func (c *trafficCounter) sample(stats []*statscommand.Stat, now time.Time) traff
 		}
 		switch direction {
 		case "uplink":
-			sample.UpTotal += stat.GetValue()
+			t := totals[tag]
+			t.up += stat.GetValue()
+			totals[tag] = t
 		case "downlink":
-			sample.DownTotal += stat.GetValue()
+			t := totals[tag]
+			t.down += stat.GetValue()
+			totals[tag] = t
 		}
 	}
-	if elapsed := now.Sub(c.at).Seconds(); !c.at.IsZero() && elapsed > 0 {
+	var sample TrafficSample
+	tags := make([]string, 0, len(totals))
+	for tag := range totals {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+	elapsed := now.Sub(c.at).Seconds()
+	knownRate := !c.at.IsZero() && elapsed > 0
+	for _, tag := range tags {
+		total := totals[tag]
+		previous, seen := c.tags[tag]
+		outbound := TrafficOutbound{Tag: tag, UpTotal: total.up, DownTotal: total.down}
+		if knownRate && seen {
+			if total.up >= previous.up {
+				outbound.Up = float64(total.up-previous.up) / elapsed
+			}
+			if total.down >= previous.down {
+				outbound.Down = float64(total.down-previous.down) / elapsed
+			}
+		}
+		sample.Outbounds = append(sample.Outbounds, outbound)
+		sample.UpTotal += total.up
+		sample.DownTotal += total.down
+	}
+	if knownRate {
 		// A restarted core can reset counters between successful samples.
 		if sample.UpTotal >= c.up {
 			sample.Up = float64(sample.UpTotal-c.up) / elapsed
@@ -198,12 +251,33 @@ func (c *trafficCounter) sample(stats []*statscommand.Stat, now time.Time) traff
 		}
 	}
 	c.up, c.down, c.at = sample.UpTotal, sample.DownTotal, now
+	c.tags = totals
 	return sample
+}
+
+// attachTrafficWhich names the connected node behind each outbound tag.
+func attachTrafficWhich(sample *TrafficSample) {
+	if len(sample.Outbounds) == 0 {
+		return
+	}
+	process := ProcessManager.Process()
+	if process == nil || len(process.tag2WhichIndex) == 0 {
+		return
+	}
+	servers := configure.GetConnectedServers()
+	for i := range sample.Outbounds {
+		index, ok := process.tag2WhichIndex[sample.Outbounds[i].Tag]
+		if !ok || index < 0 || index >= servers.Len() {
+			continue
+		}
+		sample.Outbounds[i].Which = &configure.Which{NodeRef: *servers.Get()[index]}
+	}
 }
 
 // TrafficProducer publishes outbound byte totals and rates until its close function is called.
 func TrafficProducer(apiPort int) (closeFunc func()) {
 	ctx, cancel := context.WithCancel(context.Background())
+	session := strconv.FormatInt(time.Now().UnixNano(), 36)
 	go func() {
 		ticker := time.NewTicker(ApiFeedInterval)
 		defer ticker.Stop()
@@ -251,7 +325,10 @@ func TrafficProducer(apiPort int) (closeFunc func()) {
 				log.Warn("TrafficProducer: %v", err)
 				continue
 			}
-			ApiFeed.ProductMessage("traffic", counter.sample(response.GetStat(), time.Now()))
+			sample := counter.sample(response.GetStat(), time.Now())
+			sample.Session = session
+			attachTrafficWhich(&sample)
+			ApiFeed.ProductMessage("traffic", sample)
 		}
 	}()
 	return cancel

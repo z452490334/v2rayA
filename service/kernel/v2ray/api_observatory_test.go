@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"github.com/v2fly/v2ray-core/v5/app/observatory"
 	pb "github.com/v2fly/v2ray-core/v5/app/observatory/command"
 	"github.com/v2rayA/v2rayA/db/configure"
@@ -21,6 +20,7 @@ type observatoryTestServer struct {
 	pb.UnimplementedObservatoryServiceServer
 	calls       atomic.Int32
 	unavailable atomic.Bool
+	statuses    []*observatory.OutboundStatus
 }
 
 func (s *observatoryTestServer) GetOutboundStatus(context.Context, *pb.GetOutboundStatusRequest) (*pb.GetOutboundStatusResponse, error) {
@@ -28,7 +28,11 @@ func (s *observatoryTestServer) GetOutboundStatus(context.Context, *pb.GetOutbou
 	if s.unavailable.Load() {
 		return nil, status.Error(codes.Unavailable, "restarting")
 	}
-	return &pb.GetOutboundStatusResponse{Status: &observatory.ObservationResult{Status: []*observatory.OutboundStatus{{OutboundTag: "unknown", Alive: true}}}}, nil
+	statuses := s.statuses
+	if len(statuses) == 0 {
+		statuses = []*observatory.OutboundStatus{{OutboundTag: "unknown", Alive: true}}
+	}
+	return &pb.GetOutboundStatusResponse{Status: &observatory.ObservationResult{Status: statuses}}, nil
 }
 
 type connectionEvents struct{ ended chan struct{} }
@@ -75,7 +79,7 @@ func TestObservatoryUnknownTag(t *testing.T) {
 	defer stop()
 	select {
 	case msg := <-box.Messages:
-		statuses := msg.Body.(gin.H)["outboundStatus"].([]OutboundStatus)
+		statuses := msg.Body.(ObservatoryMessage).OutboundStatus
 		for _, s := range statuses {
 			if s.Which != nil {
 				t.Errorf("unknown tag attributed to %+v", s.Which)
@@ -98,5 +102,51 @@ func TestObservatoryUnknownTag(t *testing.T) {
 	case <-events.ended:
 	case <-time.After(3 * time.Second):
 		t.Error("unavailable connection was not closed before reconnecting")
+	}
+}
+
+func TestObservatoryKeepsErrorReason(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	observer := &observatoryTestServer{statuses: []*observatory.OutboundStatus{{
+		OutboundTag:     "proxy",
+		Alive:           false,
+		Delay:           99999999,
+		LastErrorReason: "probe timeout",
+		LastTryTime:     1234,
+	}}}
+	pb.RegisterObservatoryServiceServer(server, observer)
+	go server.Serve(listener)
+	defer server.Stop()
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	defer configure.ClearConnects("proxy")
+	ProcessManager.mu.Lock()
+	previous := ProcessManager.p
+	ProcessManager.p = &Process{tag2WhichIndex: map[string]int{"proxy": 0}}
+	ProcessManager.mu.Unlock()
+	defer func() { ProcessManager.mu.Lock(); ProcessManager.p = previous; ProcessManager.mu.Unlock() }()
+	box := ApiFeed.SubscribeMessage("observatory")
+	defer box.Cancel()
+	stop := ObservatoryProducer(listener.Addr().(*net.TCPAddr).Port, []string{"proxy"})
+	defer stop()
+	select {
+	case msg := <-box.Messages:
+		statuses := msg.Body.(ObservatoryMessage).OutboundStatus
+		if len(statuses) != 1 {
+			t.Fatalf("statuses = %+v", statuses)
+		}
+		if statuses[0].Which == nil {
+			t.Fatal("known tag was not attributed")
+		}
+		if statuses[0].LastErrorReason != "probe timeout" || statuses[0].LastTryTime != 1234 {
+			t.Fatalf("status = %+v", statuses[0])
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no observatory response")
 	}
 }

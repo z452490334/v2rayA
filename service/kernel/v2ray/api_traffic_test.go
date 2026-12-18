@@ -3,8 +3,8 @@ package v2ray
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net"
+	"reflect"
 	"testing"
 	"time"
 
@@ -61,15 +61,25 @@ func TestTrafficCounterRates(t *testing.T) {
 			&statscommand.Stat{Name: "outbound>>>" + tag + ">>>traffic>>>downlink", Value: 9000},
 		)
 	}
-	if got := counter.sample(stats, now); got != (trafficSample{UpTotal: 1000, DownTotal: 2000}) {
+	if got := counter.sample(stats, now); !reflect.DeepEqual(got, TrafficSample{
+		UpTotal: 1000, DownTotal: 2000,
+		Outbounds: []TrafficOutbound{
+			{Tag: "proxy-a", UpTotal: 400, DownTotal: 800},
+			{Tag: "proxy-b", UpTotal: 600, DownTotal: 1200},
+		},
+	}) {
 		t.Fatalf("first sample = %+v, want zero rates and totals 1000/2000", got)
 	}
 	stats[0].Value += 100
 	stats[1].Value += 200
 	stats[2].Value += 200
 	stats[3].Value += 400
-	if got := counter.sample(stats, now.Add(2500*time.Millisecond)); got != (trafficSample{
+	if got := counter.sample(stats, now.Add(2500*time.Millisecond)); !reflect.DeepEqual(got, TrafficSample{
 		Up: 120, Down: 240, UpTotal: 1300, DownTotal: 2600,
+		Outbounds: []TrafficOutbound{
+			{Tag: "proxy-a", Up: 40, Down: 80, UpTotal: 500, DownTotal: 1000},
+			{Tag: "proxy-b", Up: 80, Down: 160, UpTotal: 800, DownTotal: 1600},
+		},
 	}) {
 		t.Fatalf("second sample = %+v, want rates 120/240 and totals 1300/2600", got)
 	}
@@ -84,12 +94,16 @@ func TestTrafficCounterReset(t *testing.T) {
 	}
 	counter.sample(stats, now)
 	stats[0].Value, stats[1].Value = 10, 20
-	if got := counter.sample(stats, now.Add(time.Second)); got != (trafficSample{UpTotal: 10, DownTotal: 20}) {
+	if got := counter.sample(stats, now.Add(time.Second)); !reflect.DeepEqual(got, TrafficSample{
+		UpTotal: 10, DownTotal: 20,
+		Outbounds: []TrafficOutbound{{Tag: "proxy", UpTotal: 10, DownTotal: 20}},
+	}) {
 		t.Fatalf("reset sample = %+v, want zero rates and totals 10/20", got)
 	}
 	stats[0].Value, stats[1].Value = 30, 60
-	if got := counter.sample(stats, now.Add(2*time.Second)); got != (trafficSample{
+	if got := counter.sample(stats, now.Add(2*time.Second)); !reflect.DeepEqual(got, TrafficSample{
 		Up: 20, Down: 40, UpTotal: 30, DownTotal: 60,
+		Outbounds: []TrafficOutbound{{Tag: "proxy", Up: 20, Down: 40, UpTotal: 30, DownTotal: 60}},
 	}) {
 		t.Fatalf("sample after reset = %+v, want rates 20/40 and totals 30/60", got)
 	}
@@ -134,14 +148,54 @@ func TestTrafficProducerPublishesStats(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got map[string]float64
+		var got struct {
+			Up        float64           `json:"up"`
+			Down      float64           `json:"down"`
+			UpTotal   int64             `json:"upTotal"`
+			DownTotal int64             `json:"downTotal"`
+			Outbounds []TrafficOutbound `json:"outbounds"`
+			Session   *string           `json:"session"`
+		}
 		if err := json.Unmarshal(body, &got); err != nil {
 			t.Fatal(err)
 		}
-		if !maps.Equal(got, map[string]float64{"up": 0, "down": 0, "upTotal": 123, "downTotal": 456}) {
+		if got.Up != 0 || got.Down != 0 || got.UpTotal != 123 || got.DownTotal != 456 {
 			t.Fatalf("traffic body = %s", body)
+		}
+		if got.Session != nil {
+			t.Fatalf("traffic body leaked the producer session: %s", body)
+		}
+		if len(got.Outbounds) != 1 {
+			t.Fatalf("traffic outbounds = %+v, want the proxy outbound", got.Outbounds)
+		}
+		if outbound := got.Outbounds[0]; outbound.Tag != "proxy" || outbound.UpTotal != 123 || outbound.DownTotal != 456 || outbound.Which != nil {
+			t.Fatalf("traffic outbound = %+v", outbound)
 		}
 	case <-time.After(5 * ApiFeedInterval):
 		t.Fatal("no traffic frame received")
+	}
+}
+
+func TestAttachTrafficWhich(t *testing.T) {
+	if err := configure.AddConnect(configure.NodeRef{TYPE: configure.ServerType, ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = configure.ClearConnects("proxy") })
+	ProcessManager.mu.Lock()
+	previous := ProcessManager.p
+	ProcessManager.p = &Process{tag2WhichIndex: map[string]int{"proxy": 0}}
+	ProcessManager.mu.Unlock()
+	t.Cleanup(func() {
+		ProcessManager.mu.Lock()
+		ProcessManager.p = previous
+		ProcessManager.mu.Unlock()
+	})
+	sample := TrafficSample{Outbounds: []TrafficOutbound{{Tag: "proxy"}, {Tag: "unknown"}}}
+	attachTrafficWhich(&sample)
+	if sample.Outbounds[0].Which == nil {
+		t.Fatal("known outbound has no node")
+	}
+	if sample.Outbounds[1].Which != nil {
+		t.Fatalf("unknown outbound got node %+v", sample.Outbounds[1].Which)
 	}
 }

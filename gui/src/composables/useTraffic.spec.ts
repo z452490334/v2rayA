@@ -6,7 +6,21 @@ import { createTraffic } from "./useTraffic";
 function message(n: number): TrafficMessage {
   return {
     type: "traffic",
-    body: { up: n, down: n * 2, upTotal: n * 100, downTotal: n * 200 },
+    body: {
+      up: n,
+      down: n * 2,
+      upTotal: n * 100,
+      downTotal: n * 200,
+      outbounds: [
+        {
+          tag: "proxy",
+          up: n,
+          down: n * 2,
+          upTotal: n * 100,
+          downTotal: n * 200,
+        },
+      ],
+    },
   };
 }
 
@@ -30,6 +44,8 @@ describe("traffic history", () => {
     expect(traffic.down.value).toBe(250);
     expect(traffic.upTotal.value).toBe(12500);
     expect(traffic.downTotal.value).toBe(25000);
+    expect(traffic.outbounds.value).toHaveLength(1);
+    expect(traffic.outbounds.value[0].upTotal).toBe(12500);
   });
 
   test("resets a wrapped history and starts a new session without stale samples", () => {
@@ -44,6 +60,7 @@ describe("traffic history", () => {
       traffic.upTotal.value,
       traffic.downTotal.value,
     ]).toEqual([0, 0, 0, 0]);
+    expect(traffic.outbounds.value).toEqual([]);
     traffic.feed(message(2));
     expect(traffic.upSeries.value.slice(-2)).toEqual([0, 2]);
     expect(traffic.downSeries.value.slice(-2)).toEqual([0, 4]);
